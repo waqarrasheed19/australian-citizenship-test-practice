@@ -1,0 +1,122 @@
+RewriteEngine On
+
+# ------------------------------------------------------------------
+# Disable Apache's automatic directory trailing-slash redirect
+# (mod_dir's DirectorySlash). Without this, a request for a real
+# on-disk directory like /practice/ (which exists because it holds
+# session.php, results.php, etc.) gets auto-redirected by Apache
+# BEFORE our own rewrite rules run, producing /practice -> /practice/
+# even though the spec's canonical URL is /practice with no slash.
+# Our own rules below handle routing directory-style URLs correctly.
+# ------------------------------------------------------------------
+DirectorySlash Off
+
+# ------------------------------------------------------------------
+# Force HTTPS (skip on local dev where there is no cert)
+# ------------------------------------------------------------------
+# RewriteCond %{HTTPS} off
+# RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# ------------------------------------------------------------------
+# index.php / index.html (at root OR inside any subdirectory) -> that
+# directory's own root. Must run BEFORE the generic .php-stripping rule
+# below, since "index.php" would otherwise match the generic pattern
+# first and get redirected to "/index" instead of "/".
+# ------------------------------------------------------------------
+RewriteCond %{THE_REQUEST} \s/+(.*?)index\.(php|html)[\s?] [NC]
+RewriteRule ^ /%1 [R=301,L]
+
+# ------------------------------------------------------------------
+# Never expose .php in the URL for PUBLIC pages. Redirect
+# /page.php -> /page (301). Excludes /api/ — API endpoints are called
+# directly by JavaScript (often via POST) and must never go through a
+# redirect, since a 301/302 on a POST can drop the request body or
+# change the method depending on the client. API URLs are not meant
+# to be pretty, user-facing addresses, so this exclusion is intentional.
+# ------------------------------------------------------------------
+RewriteCond %{THE_REQUEST} \s/+([^?\s]*?)\.php[\s?] [NC]
+RewriteCond %1 !^api/
+RewriteRule ^ /%1 [R=301,L]
+
+# ------------------------------------------------------------------
+# Canonicalise: a directory-style URL WITH a trailing slash (e.g.
+# /practice/) redirects to the no-slash form (/practice), matching
+# the spec's canonical URL list exactly. Skip this for the root "/"
+# itself, and skip real static asset directories.
+# ------------------------------------------------------------------
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteCond %{REQUEST_URI} !^/$
+RewriteCond %{REQUEST_URI} ^(.+)/$
+RewriteRule ^ %1 [R=301,L]
+
+# ------------------------------------------------------------------
+# Don't rewrite requests for real static files (css, js, images,
+# sitemap.xml, robots.txt, uploaded assets, etc.) — but real
+# DIRECTORIES fall through to the explicit index.php handling below,
+# since with DirectorySlash Off Apache will no longer serve a
+# directory's index automatically.
+# ------------------------------------------------------------------
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [L]
+
+# A directory-style clean URL (e.g. /practice, no trailing slash,
+# already stripped of one above if present) that has its own
+# index.php -> serve that index.php internally.
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteCond %{REQUEST_FILENAME}/index.php -f
+RewriteRule ^(.*[^/])$ $1/index.php [L]
+
+# ------------------------------------------------------------------
+# Clean URL routing: /some-page -> /some-page.php (internal rewrite,
+# URL bar keeps the clean path)
+# ------------------------------------------------------------------
+RewriteCond %{REQUEST_FILENAME}\.php -f
+RewriteRule ^(.+?)/?$ $1.php [L]
+
+# Root
+RewriteRule ^$ index.php [L]
+
+# ------------------------------------------------------------------
+# 404 fallback for anything that matches no real file, directory, or
+# routable .php file above
+# ------------------------------------------------------------------
+ErrorDocument 404 /errors/404.php
+ErrorDocument 500 /errors/500.php
+
+# ------------------------------------------------------------------
+# Block direct access to sensitive/internal directories
+# ------------------------------------------------------------------
+RewriteRule ^(config|includes|database|logs|tests)/ - [F,L]
+
+<FilesMatch "\.(env|sql|md|log)$">
+    Require all denied
+</FilesMatch>
+
+# ------------------------------------------------------------------
+# Basic security headers
+# ------------------------------------------------------------------
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set X-XSS-Protection "1; mode=block"
+</IfModule>
+
+# ------------------------------------------------------------------
+# Compression & caching (performance, section 31)
+# ------------------------------------------------------------------
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json
+</IfModule>
+
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css "access plus 1 month"
+    ExpiresByType application/javascript "access plus 1 month"
+    ExpiresByType image/png "access plus 1 month"
+    ExpiresByType image/jpeg "access plus 1 month"
+    ExpiresByType image/svg+xml "access plus 1 month"
+</IfModule>
+
+Options -Indexes
